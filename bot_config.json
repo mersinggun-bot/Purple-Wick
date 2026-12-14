@@ -1,0 +1,33 @@
+{
+  "strategies": {
+    "use_purple_cloud": true,
+    "use_wick_breakout": false
+  },
+  "timeframe": "30m",
+  "max_trade_time_myt": "12:00",
+  "use_adx_chop_filter": true,
+  "adx_threshold": 22,
+  "pairs": {
+    "EURUSD=X": {
+      "enabled": true,
+      "label": "EURUSD",
+      "use_preferred_timezone": true,
+      "preferred_window_myt": ["15:00", "22:00"],
+      "fallback_window_myt": ["08:00", "12:00"]
+    },
+    "GBPUSD=X": {
+      "enabled": true,
+      "label": "GBPUSD",
+      "use_preferred_timezone": true,
+      "preferred_window_myt": ["15:00", "22:00"],
+      "fallback_window_myt": ["08:00", "12:00"]
+    },
+    "USDJPY=X": {
+      "enabled": true,
+      "label": "USDJPY",
+      "use_preferred_timezone": true,
+      "preferred_window_myt": ["08:00", "15:00"],
+      "fallback_window_myt": ["08:00", "12:00"]
+    }
+  }
+}
