@@ -1,7 +1,8 @@
 import streamlit as st
 import json
 import os
-import time
+import base64
+import requests
 import pandas as pd
 import numpy as np
 from datetime import datetime
@@ -11,26 +12,85 @@ from tvDatafeed import TvDatafeed, Interval
 CONFIG_FILE = "bot_config.json"
 LOG_FILE = "trade_log.csv"
 
-st.set_page_config(page_title="TradingView MYT Forex Scanner", layout="centered")
-st.title("⚙️ TradingView 30M Forex Scanner & Scorecard")
+st.set_page_config(page_title="MYT TradingView Scanner & Scorecard", layout="centered")
+st.title("⚙️ 30M TradingView Scanner & Scorecard")
 
-if os.path.exists(CONFIG_FILE):
-    with open(CONFIG_FILE, "r") as f:
-        cfg = json.load(f)
-else:
-    cfg = {
-        "strategies": {"use_purple_cloud": True, "use_wick_breakout": False},
-        "tv_exchange": "OANDA",
-        "timeframe": "30m",
-        "max_trade_time_myt": "12:00",
-        "use_adx_chop_filter": True,
-        "adx_threshold": 22,
-        "pairs": {
-            "EURUSD": {"enabled": True, "label": "EURUSD", "use_preferred_timezone": True, "preferred_window_myt": ["15:00", "22:00"], "fallback_window_myt": ["08:00", "12:00"]},
-            "GBPUSD": {"enabled": True, "label": "GBPUSD", "use_preferred_timezone": True, "preferred_window_myt": ["15:00", "22:00"], "fallback_window_myt": ["08:00", "12:00"]},
-            "USDJPY": {"enabled": True, "label": "USDJPY", "use_preferred_timezone": True, "preferred_window_myt": ["08:00", "15:00"], "fallback_window_myt": ["08:00", "12:00"]}
-        }
+# --- GITHUB API SYNC HELPERS ---
+def get_github_secrets():
+    try:
+        token = st.secrets.get("GITHUB_TOKEN", "")
+        repo = st.secrets.get("GITHUB_REPO", "mersinggun-bot/Purple-Wick")
+        branch = st.secrets.get("GITHUB_BRANCH", "main")
+        return token, repo, branch
+    except Exception:
+        return "", "mersinggun-bot/Purple-Wick", "main"
+
+def fetch_config_from_github():
+    token, repo, branch = get_github_secrets()
+    if not token:
+        return None
+    url = f"https://api.github.com/repos/{repo}/contents/{CONFIG_FILE}?ref={branch}"
+    headers = {"Authorization": f"token {token}", "Accept": "application/vnd.github.v3+json"}
+    res = requests.get(url, headers=headers, timeout=10)
+    if res.status_code == 200:
+        data = res.json()
+        content_str = base64.b64decode(data["content"]).decode("utf-8")
+        return json.loads(content_str)
+    return None
+
+def push_config_to_github(new_cfg: dict) -> tuple[bool, str]:
+    token, repo, branch = get_github_secrets()
+    if not token:
+        return False, "GITHUB_TOKEN not found in Streamlit Secrets (saved locally only)."
+
+    url = f"https://api.github.com/repos/{repo}/contents/{CONFIG_FILE}"
+    headers = {"Authorization": f"token {token}", "Accept": "application/vnd.github.v3+json"}
+
+    # Get current file SHA
+    get_res = requests.get(f"{url}?ref={branch}", headers=headers, timeout=10)
+    sha = get_res.json().get("sha") if get_res.status_code == 200 else None
+
+    encoded_content = base64.b64encode(json.dumps(new_cfg, indent=2).encode("utf-8")).decode("utf-8")
+    payload = {
+        "message": "Update bot_config.json from Streamlit dashboard",
+        "content": encoded_content,
+        "branch": branch
     }
+    if sha:
+        payload["sha"] = sha
+
+    put_res = requests.put(url, headers=headers, json=payload, timeout=10)
+    if put_res.status_code in [200, 201]:
+        return True, f"Synced directly to GitHub ({repo})!"
+    return False, f"GitHub API Error ({put_res.status_code}): {put_res.text}"
+
+# Load config (prefer live GitHub copy if GITHUB_TOKEN is configured, else local file)
+if "cfg_loaded" not in st.session_state:
+    gh_cfg = fetch_config_from_github()
+    if gh_cfg:
+        st.session_state.cfg = gh_cfg
+        with open(CONFIG_FILE, "w") as f:
+            json.dump(gh_cfg, f, indent=2)
+    elif os.path.exists(CONFIG_FILE):
+        with open(CONFIG_FILE, "r") as f:
+            st.session_state.cfg = json.load(f)
+    else:
+        st.session_state.cfg = {
+            "strategies": {"use_purple_cloud": True, "use_wick_breakout": False},
+            "broker": "OANDA",
+            "timeframe": "30m",
+            "max_trade_time_myt": "12:00",
+            "use_adx_chop_filter": True,
+            "adx_threshold": 22,
+            "pairs": {
+                "EURUSD": {"enabled": True, "label": "EURUSD", "use_preferred_timezone": True, "preferred_window_myt": ["15:00", "22:00"], "fallback_window_myt": ["08:00", "12:00"]},
+                "GBPUSD": {"enabled": True, "label": "GBPUSD", "use_preferred_timezone": True, "preferred_window_myt": ["15:00", "22:00"], "fallback_window_myt": ["08:00", "12:00"]},
+                "USDJPY": {"enabled": True, "label": "USDJPY", "use_preferred_timezone": True, "preferred_window_myt": ["08:00", "15:00"], "fallback_window_myt": ["08:00", "12:00"]}
+            }
+        }
+    st.session_state.cfg_loaded = True
+
+cfg = st.session_state.cfg
 
 # --- 1. MUTUALLY EXCLUSIVE STRATEGY CHECKBOXES ---
 st.subheader("1. Select Active Strategy (Only One Allowed)")
@@ -57,18 +117,12 @@ with col2:
 if not st.session_state.pc_tick and not st.session_state.wb_tick:
     st.warning("⚠️ Both strategies are unticked — scanner is currently paused.")
 
-# --- 2. TRADINGVIEW DATA FEED & SCHEDULE ---
+# --- 2. BROKER, TIME & CHOP SETTINGS ---
 st.subheader("2. TradingView Feed, Schedule & Anti-Chop (MYT)")
-c_ex, c_tm = st.columns(2)
-with c_ex:
-    tv_exchange = st.selectbox(
-        "TradingView Broker Feed",
-        ["OANDA", "FX_IDC", "PEPPERSTONE", "ICMARKETS", "FOREXCOM"],
-        index=["OANDA", "FX_IDC", "PEPPERSTONE", "ICMARKETS", "FOREXCOM"].index(cfg.get("tv_exchange", "OANDA"))
-    )
-with c_tm:
-    max_time = st.text_input("Max New Trade Time (MYT)", value=cfg.get("max_trade_time_myt", "12:00"))
-
+brokers = ["OANDA", "FX_IDC", "PEPPERSTONE", "ICMARKETS", "FOREXCOM"]
+curr_broker = cfg.get("broker", "OANDA")
+broker_choice = st.selectbox("TradingView Broker Feed", brokers, index=brokers.index(curr_broker) if curr_broker in brokers else 0)
+max_time = st.text_input("Maximum New Trade Time (MYT, 24h format)", value=cfg.get("max_trade_time_myt", "12:00"))
 use_adx = st.checkbox("Enable ADX Anti-Chop Filter", value=cfg.get("use_adx_chop_filter", True))
 adx_val = st.slider("Minimum ADX(14) Strength", 15, 35, int(cfg.get("adx_threshold", 22)))
 
@@ -87,28 +141,34 @@ for sym, p_cfg in cfg["pairs"].items():
     with c3:
         st.caption(f"Fallback: {p_cfg['fallback_window_myt'][0]}–{p_cfg['fallback_window_myt'][1]} MYT")
 
-if st.button("💾 Save Configuration", type="primary"):
+if st.button("💾 Save & Sync to GitHub", type="primary"):
     cfg["strategies"]["use_purple_cloud"] = st.session_state.pc_tick
     cfg["strategies"]["use_wick_breakout"] = st.session_state.wb_tick
-    cfg["tv_exchange"] = tv_exchange
+    cfg["broker"] = broker_choice
     cfg["max_trade_time_myt"] = max_time
     cfg["use_adx_chop_filter"] = use_adx
     cfg["adx_threshold"] = adx_val
+    st.session_state.cfg = cfg
+
     with open(CONFIG_FILE, "w") as f:
         json.dump(cfg, f, indent=2)
-    st.success("Saved to `bot_config.json`!")
+
+    ok, msg = push_config_to_github(cfg)
+    if ok:
+        st.success(f"✅ {msg}")
+    else:
+        st.warning(f"⚠️ {msg}")
 
 st.divider()
 
-# --- 4. TRADINGVIEW BACKTEST SCORECARD & MANUAL COPY BOX ---
-st.subheader("📊 TradingView Weekly Backtest Scorecard (2,000 Bars)")
+# --- 4. BACKTEST SCORECARD & MANUAL COPY BOX ---
+st.subheader("📊 TradingView Backtest Scorecard (2,000 Bars)")
 
 def parse_minutes(hhmm: str) -> int:
     h, m = map(int, hhmm.split(":"))
     return h * 60 + m
 
 def is_candle_allowed(ts: pd.Timestamp, pair_cfg: dict, max_cutoff_str: str) -> bool:
-    # tvDatafeed timestamps follow local/UTC feed; convert cleanly to MYT
     if ts.tzinfo is None:
         ts = ts.tz_localize("UTC")
     myt_ts = ts.tz_convert("Asia/Kuala_Lumpur")
@@ -122,16 +182,17 @@ def is_candle_allowed(ts: pd.Timestamp, pair_cfg: dict, max_cutoff_str: str) -> 
     return parse_minutes(start_str) <= now_mins <= min(parse_minutes(end_str), hard_cutoff_mins)
 
 def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
-    df["ema200"] = df["Close"].ewm(span=200, adjust=False).mean()
-    high_low = df["High"] - df["Low"]
-    tr = pd.concat([high_low, (df["High"] - df["Close"].shift()).abs(), (df["Low"] - df["Close"].shift()).abs()], axis=1).max(axis=1)
+    df["ema200"] = df["close"].ewm(span=200, adjust=False).mean()
+    high_low = df["high"] - df["low"]
+    tr = pd.concat([high_low, (df["high"] - df["close"].shift()).abs(), (df["low"] - df["close"].shift()).abs()], axis=1).max(axis=1)
     df["atr14"] = tr.ewm(alpha=1 / 14, adjust=False).mean()
     df["avg_range"] = high_low.rolling(14).mean()
-    df["upper_atr_band"] = df["Close"] + (df["atr14"] * 2.0)
-    df["lower_atr_band"] = df["Close"] - (df["atr14"] * 2.0)
+    df["upper_atr_band"] = df["close"] + (df["atr14"] * 2.0)
+    df["lower_atr_band"] = df["close"] - (df["atr14"] * 2.0)
 
-    up_move = df["High"].diff()
-    down_move = -df["Low"].diff()
+    # ADX(14)
+    up_move = df["high"].diff()
+    down_move = -df["low"].diff()
     plus_dm = np.where((up_move > down_move) & (up_move > 0), up_move, 0.0)
     minus_dm = np.where((down_move > up_move) & (down_move > 0), down_move, 0.0)
     plus_di = 100 * pd.Series(plus_dm, index=df.index).ewm(alpha=1 / 14, adjust=False).mean() / df["atr14"]
@@ -139,9 +200,10 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
     dx = (100 * (plus_di - minus_di).abs() / (plus_di + minus_di)).replace([np.inf, -np.inf], np.nan)
     df["adx14"] = dx.ewm(alpha=1 / 14, adjust=False).mean()
 
+    # Purple Cloud 2.1
     st_atr = tr.ewm(alpha=1 / 10, adjust=False).mean()
-    fast_ema = df["Close"].ewm(alpha=0.9, adjust=False).mean()
-    slow_wma = df["Close"].rolling(40).apply(lambda x: np.dot(x, np.arange(1, 41)) / np.arange(1, 41).sum(), raw=True)
+    fast_ema = df["close"].ewm(alpha=0.9, adjust=False).mean()
+    slow_wma = df["close"].rolling(40).apply(lambda x: np.dot(x, np.arange(1, 41)) / np.arange(1, 41).sum(), raw=True)
     basis = (fast_ema + slow_wma) / 2.0
     upper_band = basis + (3.0 * st_atr)
     lower_band = basis - (3.0 * st_atr)
@@ -149,49 +211,41 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
     trend = np.ones(len(df))
     final_upper, final_lower = upper_band.copy(), lower_band.copy()
     for i in range(1, len(df)):
-        final_upper.iloc[i] = upper_band.iloc[i] if (upper_band.iloc[i] < final_upper.iloc[i - 1] or df["Close"].iloc[i - 1] > final_upper.iloc[i - 1]) else final_upper.iloc[i - 1]
-        final_lower.iloc[i] = lower_band.iloc[i] if (lower_band.iloc[i] > final_lower.iloc[i - 1] or df["Close"].iloc[i - 1] < final_lower.iloc[i - 1]) else final_lower.iloc[i - 1]
-        if trend[i - 1] == -1 and df["Close"].iloc[i] > final_upper.iloc[i]:
+        final_upper.iloc[i] = upper_band.iloc[i] if (upper_band.iloc[i] < final_upper.iloc[i - 1] or df["close"].iloc[i - 1] > final_upper.iloc[i - 1]) else final_upper.iloc[i - 1]
+        final_lower.iloc[i] = lower_band.iloc[i] if (lower_band.iloc[i] > final_lower.iloc[i - 1] or df["close"].iloc[i - 1] < final_lower.iloc[i - 1]) else final_lower.iloc[i - 1]
+        if trend[i - 1] == -1 and df["close"].iloc[i] > final_upper.iloc[i]:
             trend[i] = 1
-        elif trend[i - 1] == 1 and df["Close"].iloc[i] < final_lower.iloc[i]:
+        elif trend[i - 1] == 1 and df["close"].iloc[i] < final_lower.iloc[i]:
             trend[i] = -1
         else:
             trend[i] = trend[i - 1]
 
     df["pc_trend"] = trend
     rng = high_low.replace(0, np.nan)
-    df["pc_long"] = (df["pc_trend"] == 1) & (df["pc_trend"].shift(1) == -1) & (((df["Close"] - df["Low"]) / rng) >= 0.5)
-    df["pc_short"] = (df["pc_trend"] == -1) & (df["pc_trend"].shift(1) == 1) & (((df["High"] - df["Close"]) / rng) >= 0.5)
+    df["pc_long"] = (df["pc_trend"] == 1) & (df["pc_trend"].shift(1) == -1) & (((df["close"] - df["low"]) / rng) >= 0.5)
+    df["pc_short"] = (df["pc_trend"] == -1) & (df["pc_trend"].shift(1) == 1) & (((df["high"] - df["close"]) / rng) >= 0.5)
 
-    body_top = df[["Open", "Close"]].max(axis=1)
-    body_bot = df[["Open", "Close"]].min(axis=1)
-    df["has_dom_wick"] = (((df["High"] - body_top) / rng) > 0.40) | (((body_bot - df["Low"]) / rng) > 0.40)
-    vol = df["Volume"].replace(0, 1)
-    buy_ratio = ((df["Close"] - df["Low"]) / rng).fillna(0.5)
+    # Wick Sequence Breakout
+    body_top = df[["open", "close"]].max(axis=1)
+    body_bot = df[["open", "close"]].min(axis=1)
+    df["has_dom_wick"] = (((df["high"] - body_top) / rng) > 0.40) | (((body_bot - df["low"]) / rng) > 0.40)
+    vol = df["volume"].replace(0, 1)
+    buy_ratio = ((df["close"] - df["low"]) / rng).fillna(0.5)
     df["buy_vol"] = vol * buy_ratio
     df["sell_vol"] = vol * (1 - buy_ratio)
     return df
 
 @st.cache_data(ttl=1800)
-def generate_scorecard(active_strat: str, exchange: str, pairs_json: str, max_cutoff: str, use_adx: bool, adx_min: int):
+def generate_scorecard(active_strat: str, broker: str, pairs_json: str, max_cutoff: str, use_adx: bool, adx_min: int):
+    tv = TvDatafeed()
     pairs_dict = json.loads(pairs_json)
     all_trades = []
-    tv = TvDatafeed()
 
     for sym, p_cfg in pairs_dict.items():
         if not p_cfg.get("enabled", False):
             continue
-        df = pd.DataFrame()
-        for _ in range(3):
-            try:
-                raw = tv.get_hist(symbol=sym, exchange=exchange, interval=Interval.in_30_minute, n_bars=2000)
-                if raw is not None and not raw.empty:
-                    df = raw.rename(columns={"open": "Open", "high": "High", "low": "Low", "close": "Close", "volume": "Volume"})
-                    break
-            except Exception:
-                time.sleep(1)
-
-        if df.empty or len(df) < 210:
+        df = tv.get_hist(symbol=sym, exchange=broker, interval=Interval.in_30_minute, n_bars=2000)
+        if df is None or df.empty or len(df) < 210:
             continue
 
         df = compute_indicators(df)
@@ -205,11 +259,11 @@ def generate_scorecard(active_strat: str, exchange: str, pairs_json: str, max_cu
             if active_trade:
                 if active_strat == "PURPLE_CLOUD":
                     if active_trade["dir"] == "LONG":
-                        if active_trade["status"] == "OPEN" and row["Low"] <= active_trade["sl"]:
+                        if active_trade["status"] == "OPEN" and row["low"] <= active_trade["sl"]:
                             active_trade["r"] = -1.0
                             all_trades.append(active_trade)
                             active_trade = None
-                        elif active_trade["status"] == "OPEN" and row["High"] >= active_trade["tp"]:
+                        elif active_trade["status"] == "OPEN" and row["high"] >= active_trade["tp"]:
                             active_trade["status"] = "TRAILING"
                             active_trade["sl"] = active_trade["entry"]
                         elif active_trade["status"] == "TRAILING":
@@ -217,34 +271,33 @@ def generate_scorecard(active_strat: str, exchange: str, pairs_json: str, max_cu
                             if new_sl > active_trade["sl"]:
                                 active_trade["sl"] = new_sl
                     else:
-                        if active_trade["status"] == "OPEN" and row["High"] >= active_trade["sl"]:
+                        if active_trade["status"] == "OPEN" and row["high"] >= active_trade["sl"]:
                             active_trade["r"] = -1.0
                             all_trades.append(active_trade)
                             active_trade = None
-                        elif active_trade["status"] == "OPEN" and row["Low"] <= active_trade["tp"]:
+                        elif active_trade["status"] == "OPEN" and row["low"] <= active_trade["tp"]:
                             active_trade["status"] = "TRAILING"
                             active_trade["sl"] = active_trade["entry"]
                         elif active_trade["status"] == "TRAILING":
                             new_sl = float(row["upper_atr_band"])
                             if new_sl < active_trade["sl"]:
                                 active_trade["sl"] = new_sl
-
                 elif active_strat == "WICK_BREAKOUT":
                     if active_trade["dir"] == "LONG":
-                        if row["Low"] <= active_trade["sl"]:
+                        if row["low"] <= active_trade["sl"]:
                             active_trade["r"] = -1.0
                             all_trades.append(active_trade)
                             active_trade = None
-                        elif row["High"] >= active_trade["tp"]:
+                        elif row["high"] >= active_trade["tp"]:
                             active_trade["r"] = 1.5
                             all_trades.append(active_trade)
                             active_trade = None
                     else:
-                        if row["High"] >= active_trade["sl"]:
+                        if row["high"] >= active_trade["sl"]:
                             active_trade["r"] = -1.0
                             all_trades.append(active_trade)
                             active_trade = None
-                        elif row["Low"] <= active_trade["tp"]:
+                        elif row["low"] <= active_trade["tp"]:
                             active_trade["r"] = 1.5
                             all_trades.append(active_trade)
                             active_trade = None
@@ -254,7 +307,7 @@ def generate_scorecard(active_strat: str, exchange: str, pairs_json: str, max_cu
             if use_adx and float(row["adx14"]) < adx_min:
                 continue
 
-            entry = float(row["Close"])
+            entry = float(row["close"])
             ema200 = float(row["ema200"])
             risk_dist = float(row["atr14"]) * 2.0
             signal_dir, tp_price = None, None
@@ -267,9 +320,9 @@ def generate_scorecard(active_strat: str, exchange: str, pairs_json: str, max_cu
             elif active_strat == "WICK_BREAKOUT" and not active_trade:
                 box = df.iloc[i - 6 : i]
                 if box["has_dom_wick"].sum() >= 3:
-                    box_high, box_low = float(box["High"].max()), float(box["Low"].min())
+                    box_high, box_low = float(box["high"].max()), float(box["low"].min())
                     tot_vol = box["buy_vol"].sum() + box["sell_vol"].sum()
-                    if tot_vol > 0 and float(row["High"] - row["Low"]) >= float(row["avg_range"] * 1.1):
+                    if tot_vol > 0 and float(row["high"] - row["low"]) >= float(row["avg_range"] * 1.1):
                         buy_pct = box["buy_vol"].sum() / tot_vol
                         sell_pct = box["sell_vol"].sum() / tot_vol
                         if entry > box_high and buy_pct >= 0.52 and entry > ema200:
@@ -300,17 +353,16 @@ if active_strat != "NONE":
     if st.button("🔄 Refresh TradingView Scorecard"):
         st.cache_data.clear()
 
-    res_df = generate_scorecard(active_strat, tv_exchange, json.dumps(cfg["pairs"]), max_time, use_adx, adx_val)
+    res_df = generate_scorecard(active_strat, broker_choice, json.dumps(cfg["pairs"]), max_time, use_adx, adx_val)
     now_myt = datetime.now(pytz.timezone("Asia/Kuala_Lumpur")).strftime("%Y-%m-%d %H:%M MYT")
 
     if res_df.empty:
-        st.info("No trades triggered under these filter settings.")
+        st.info("No trades triggered in the last 2,000 TradingView bars under these filter settings.")
     else:
         summary_rows = []
         text_lines = [
-            f"📊 WEEKLY BACKTEST SCORECARD ({now_myt})",
-            f"Feed: TradingView ({tv_exchange}) | Strategy: {active_strat} (30M)",
-            f"Cutoff: {max_time} MYT | ADX > {adx_val}",
+            f"📊 WEEKLY TRADINGVIEW SCORECARD ({now_myt})",
+            f"Strategy: {active_strat} ({broker_choice} 30M) | Cutoff: {max_time} MYT | ADX > {adx_val}",
             "----------------------------------------"
         ]
 
@@ -338,9 +390,9 @@ if active_strat != "NONE":
         text_lines.append(f"OVERALL: {tot_all} trades | WR {wr_all:.1f}% | Net {net_all:+.2f}R")
 
         st.caption("📋 Click the copy icon in the top-right corner of the box below to copy and send manually:")
-        st.code("\n".join(text_lines), language="text")
+        st.code("
+".join(text_lines), language="text")
 
-# --- 5. LIVE SCANNER TRADE LOG VIEWER ---
 if os.path.exists(LOG_FILE):
     st.divider()
     st.subheader("📝 Live Scanner Logged Trades")
