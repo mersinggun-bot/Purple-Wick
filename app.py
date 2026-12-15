@@ -101,7 +101,7 @@ def push_config_to_github(cfg_dict: dict) -> tuple[bool, str]:
         payload["sha"] = sha
 
     put_res = requests.put(url, headers=headers, json=payload, timeout=10)
-        if put_res.status_code in (200, 201):
+    if put_res.status_code in (200, 201):
         return True, f"Synced directly to GitHub ({repo})!"
     return False, f"GitHub API Error ({put_res.status_code}): {put_res.text}"
 if "cfg_data" not in st.session_state:
