@@ -15,41 +15,20 @@ LOG_FILE = "trade_log.csv"
 st.set_page_config(page_title="MYT Forex Scanner & Scorecard", layout="centered")
 st.title("⚙️ 30M TradingView Scanner & Weekly Scorecard")
 
-def get_secrets():
+# --- GITHUB SYNC HELPERS ---
+def get_github_credentials():
     try:
-        gh_token = st.secrets.get("GITHUB_TOKEN", "")
-        gh_repo = st.secrets.get("GITHUB_REPO", "mersinggun-bot/Purple-Wick")
-        gh_branch = st.secrets.get("GITHUB_BRANCH", "main")
-        tg_token = st.secrets.get("TELEGRAM_BOT_TOKEN", "")
-        tg_chat_id = st.secrets.get("TELEGRAM_CHAT_ID", "-5516235535")
-        return gh_token, gh_repo, gh_branch, tg_token, tg_chat_id
+        token = st.secrets.get("GITHUB_TOKEN", "")
+        repo = st.secrets.get("GITHUB_REPO", "mersinggun-bot/Purple-Wick")
+        branch = st.secrets.get("GITHUB_BRANCH", "main")
+        return token, repo, branch
     except Exception:
-        return "", "mersinggun-bot/Purple-Wick", "main", "", "-5516235535"
-
-def send_test_telegram(tg_token: str, tg_chat_id: str, active_strat: str, max_time: str) -> tuple[bool, str]:
-    if not tg_token or not tg_chat_id:
-        return False, "Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID in Streamlit Secrets."
-    now_myt = datetime.now(pytz.timezone("Asia/Kuala_Lumpur")).strftime("%Y-%m-%d %H:%M MYT")
-    msg = (
-        f"✅ *TELEGRAM CONNECTION TEST SUCCESSFUL*\n"
-        f"*Time:* `{now_myt}`\n"
-        f"*Active Strategy:* `{active_strat}`\n"
-        f"*Morning Cutoff:* `{max_time} MYT`\n"
-        f"_Your 30M TradingView scanner is linked and ready!_"
-    )
-    url = f"https://telegram.org{tg_token}/sendMessage"
-    try:
-        res = requests.post(url, json={"chat_id": tg_chat_id, "text": msg, "parse_mode": "Markdown"}, timeout=10)
-        if res.status_code == 200 and res.json().get("ok"):
-            return True, f"Test alert sent to Telegram group ({tg_chat_id})!"
-        return False, f"Telegram API Error ({res.status_code}): {res.text}"
-    except Exception as e:
-        return False, f"Request failed: {e}"
+        return "", "mersinggun-bot/Purple-Wick", "main"
 
 def load_config_from_github_or_local() -> tuple[dict, str]:
-    token, repo, branch, _, _ = get_secrets()
+    token, repo, branch = get_github_credentials()
     if token:
-        url = f"https://github.com{repo}/contents/{CONFIG_FILE}?ref={branch}"
+        url = f"https://api.github.com/repos/{repo}/contents/{CONFIG_FILE}?ref={branch}"
         headers = {"Authorization": f"token {token}", "Accept": "application/vnd.github.v3+json"}
         res = requests.get(url, headers=headers, timeout=10)
         if res.status_code == 200:
@@ -67,7 +46,7 @@ def load_config_from_github_or_local() -> tuple[dict, str]:
         "tv_exchange": "OANDA",
         "timeframe": "30m",
         "max_trade_time_myt": "12:00",
-        "use_adx_chop_filter": False,
+        "use_adx_chop_filter": True,
         "adx_threshold": 22,
         "pairs": {
             "EURUSD": {"enabled": True, "label": "EURUSD", "use_preferred_timezone": True, "preferred_window_myt": ["15:00", "22:00"], "fallback_window_myt": ["08:00", "12:00"]},
@@ -82,11 +61,11 @@ def push_config_to_github(cfg_dict: dict) -> tuple[bool, str]:
     with open(CONFIG_FILE, "w") as f:
         f.write(json_str)
 
-    token, repo, branch, _, _ = get_secrets()
+    token, repo, branch = get_github_credentials()
     if not token:
         return False, "Saved locally only. Add GITHUB_TOKEN in Streamlit Secrets to sync to GitHub."
 
-    url = f"https://github.com{repo}/contents/{CONFIG_FILE}"
+    url = f"https://api.github.com/repos/{repo}/contents/{CONFIG_FILE}"
     headers = {"Authorization": f"token {token}", "Accept": "application/vnd.github.v3+json"}
 
     get_res = requests.get(f"{url}?ref={branch}", headers=headers, timeout=10)
@@ -101,9 +80,11 @@ def push_config_to_github(cfg_dict: dict) -> tuple[bool, str]:
         payload["sha"] = sha
 
     put_res = requests.put(url, headers=headers, json=payload, timeout=10)
-    if put_res.status_code in (200, 201):
+    if put_res.status_code in [200, 201]:
         return True, f"Synced directly to GitHub ({repo})!"
     return False, f"GitHub API Error ({put_res.status_code}): {put_res.text}"
+
+# Load latest config
 if "cfg_data" not in st.session_state:
     cfg_loaded, status_msg = load_config_from_github_or_local()
     st.session_state.cfg_data = cfg_loaded
@@ -112,6 +93,7 @@ if "cfg_data" not in st.session_state:
 cfg = st.session_state.cfg_data
 st.caption(f"🔗 Connection Status: **{st.session_state.sync_status}**")
 
+# --- 1. MUTUALLY EXCLUSIVE STRATEGY CHECKBOXES ---
 st.subheader("1. Select Active Strategy (Only One Allowed)")
 
 if "pc_tick" not in st.session_state:
@@ -136,14 +118,16 @@ with col2:
 if not st.session_state.pc_tick and not st.session_state.wb_tick:
     st.warning("⚠️ Both strategies are unticked — scanner is currently paused.")
 
+# --- 2. TRADINGVIEW BROKER, TIME & CHOP SETTINGS ---
 st.subheader("2. TradingView Feed, Schedule & Chop Filter (MYT)")
 exchanges = ["OANDA", "FX_IDC", "PEPPERSTONE", "ICMARKETS", "FOREXCOM"]
 curr_ex = cfg.get("tv_exchange", "OANDA")
 tv_exchange = st.selectbox("TradingView Broker Feed", exchanges, index=exchanges.index(curr_ex) if curr_ex in exchanges else 0)
 max_time = st.text_input("Maximum New Trade Time (MYT, 24h format)", value=cfg.get("max_trade_time_myt", "12:00"))
-use_adx = st.checkbox("Enable ADX Anti-Chop Filter", value=cfg.get("use_adx_chop_filter", False))
+use_adx = st.checkbox("Enable ADX Anti-Chop Filter", value=cfg.get("use_adx_chop_filter", True))
 adx_val = st.slider("Minimum ADX(14) Strength", 15, 35, int(cfg.get("adx_threshold", 22)))
 
+# --- 3. PAIR & PREFERRED TIMEZONE TICKBOXES ---
 st.subheader("3. Pairs & Preferred Timezone Filter")
 for sym, p_cfg in cfg["pairs"].items():
     c1, c2, c3 = st.columns([1.2, 1.8, 1.5])
@@ -158,35 +142,26 @@ for sym, p_cfg in cfg["pairs"].items():
     with c3:
         st.caption(f"Fallback: {p_cfg['fallback_window_myt'][0]}–{p_cfg['fallback_window_myt'][1]} MYT")
 
-btn_col1, btn_col2 = st.columns(2)
-with btn_col1:
-    if st.button("💾 Save & Sync to GitHub", type="primary", use_container_width=True):
-        cfg["strategies"]["use_purple_cloud"] = st.session_state.pc_tick
-        cfg["strategies"]["use_wick_breakout"] = st.session_state.wb_tick
-        cfg["tv_exchange"] = tv_exchange
-        cfg["max_trade_time_myt"] = max_time
-        cfg["use_adx_chop_filter"] = use_adx
-        cfg["adx_threshold"] = adx_val
-        st.session_state.cfg_data = cfg
+if st.button("💾 Save & Sync to GitHub", type="primary"):
+    cfg["strategies"]["use_purple_cloud"] = st.session_state.pc_tick
+    cfg["strategies"]["use_wick_breakout"] = st.session_state.wb_tick
+    cfg["tv_exchange"] = tv_exchange
+    cfg["max_trade_time_myt"] = max_time
+    cfg["use_adx_chop_filter"] = use_adx
+    cfg["adx_threshold"] = adx_val
+    st.session_state.cfg_data = cfg
 
-        ok, msg = push_config_to_github(cfg)
-        if ok:
-            st.success(f"✅ {msg}")
-        else:
-            st.warning(f"⚠️ {msg}")
-
-with btn_col2:
-    if st.button("📤 Send Test Alert to Group", use_container_width=True):
-        _, _, _, tg_tok, tg_cid = get_secrets()
-        curr_strat = "PURPLE_CLOUD" if st.session_state.pc_tick else ("WICK_BREAKOUT" if st.session_state.wb_tick else "PAUSED")
-        ok_tg, msg_tg = send_test_telegram(tg_tok, tg_cid, curr_strat, max_time)
-        if ok_tg:
-            st.success(f"✅ {msg_tg}")
-        else:
-            st.error(f"❌ {msg_tg}")
+    ok, msg = push_config_to_github(cfg)
+    if ok:
+        st.success(f"✅ {msg}")
+    else:
+        st.warning(f"⚠️ {msg}")
 
 st.divider()
+
+# --- 4. BACKTEST SCORECARD & MANUAL COPY BOX ---
 st.subheader("📊 Weekly Backtest Scorecard (TradingView 2,000-Bar Simulation)")
+
 def parse_minutes(hhmm: str) -> int:
     h, m = map(int, hhmm.split(":"))
     return h * 60 + m
@@ -213,6 +188,7 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
     df["upper_atr_band"] = df["Close"] + (df["atr14"] * 2.0)
     df["lower_atr_band"] = df["Close"] - (df["atr14"] * 2.0)
 
+    # ADX(14)
     up_move = df["High"].diff()
     down_move = -df["Low"].diff()
     plus_dm = np.where((up_move > down_move) & (up_move > 0), up_move, 0.0)
@@ -222,6 +198,7 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
     dx = (100 * (plus_di - minus_di).abs() / (plus_di + minus_di)).replace([np.inf, -np.inf], np.nan)
     df["adx14"] = dx.ewm(alpha=1 / 14, adjust=False).mean()
 
+    # Purple Cloud 2.1
     st_atr = tr.ewm(alpha=1 / 10, adjust=False).mean()
     fast_ema = df["Close"].ewm(alpha=0.9, adjust=False).mean()
     slow_wma = df["Close"].rolling(40).apply(lambda x: np.dot(x, np.arange(1, 41)) / np.arange(1, 41).sum(), raw=True)
@@ -246,6 +223,7 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
     df["pc_long"] = (df["pc_trend"] == 1) & (df["pc_trend"].shift(1) == -1) & (((df["Close"] - df["Low"]) / rng) >= 0.5)
     df["pc_short"] = (df["pc_trend"] == -1) & (df["pc_trend"].shift(1) == 1) & (((df["High"] - df["Close"]) / rng) >= 0.5)
 
+    # Wick Sequence Breakout
     body_top = df[["Open", "Close"]].max(axis=1)
     body_bot = df[["Open", "Close"]].min(axis=1)
     df["has_dom_wick"] = (((df["High"] - body_top) / rng) > 0.40) | (((body_bot - df["Low"]) / rng) > 0.40)
@@ -367,6 +345,7 @@ def generate_scorecard(active_strat: str, exchange: str, pairs_json: str, max_cu
                 active_trade = {"pair": label, "dir": signal_dir, "entry": entry, "sl": sl_price, "tp": tp_price, "risk": risk_dist, "status": "OPEN", "r": 0.0}
 
     return pd.DataFrame(all_trades)
+
 active_strat = "PURPLE_CLOUD" if st.session_state.pc_tick else ("WICK_BREAKOUT" if st.session_state.wb_tick else "NONE")
 
 if active_strat != "NONE":
@@ -380,11 +359,11 @@ if active_strat != "NONE":
         st.info("No trades triggered in the last 2,000 TradingView bars under these filter settings.")
     else:
         summary_rows = []
-        adx_label = f"ADX > {adx_val}" if use_adx else "ADX Off"
-        header_line = f"📊 WEEKLY BACKTEST SCORECARD ({now_myt})"
-        sub_line = f"Strategy: {active_strat} (TV {tv_exchange} 30M) | Cutoff: {max_time} MYT | {adx_label}"
-        divider_line = "----------------------------------------"
-        text_lines = [header_line, sub_line, divider_line]
+        text_lines = [
+            f"📊 WEEKLY BACKTEST SCORECARD ({now_myt})",
+            f"Strategy: {active_strat} (TV {tv_exchange} 30M) | Cutoff: {max_time} MYT | ADX > {adx_val}",
+            "----------------------------------------"
+        ]
 
         for pair, grp in res_df.groupby("pair"):
             tot = len(grp)
@@ -406,13 +385,13 @@ if active_strat != "NONE":
 
         st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
 
-        text_lines.append(divider_line)
+        text_lines.append("----------------------------------------")
         text_lines.append(f"OVERALL: {tot_all} trades | WR {wr_all:.1f}% | Net {net_all:+.2f}R")
 
         st.caption("📋 Click the copy icon in the top-right corner of the box below to copy and send manually:")
-        report_text = str.join("\n", text_lines)
-        st.code(report_text, language="text")
+        st.code(chr(10).join(text_lines), language="text")
 
+# --- 5. LIVE SCANNER TRADE LOG VIEWER ---
 if os.path.exists(LOG_FILE):
     st.divider()
     st.subheader("📝 Live Scanner Logged Trades")
