@@ -6,29 +6,47 @@
   "tv_exchange": "OANDA",
   "timeframe": "30m",
   "max_trade_time_myt": "12:00",
-  "use_adx_chop_filter": true,
+  "use_adx_chop_filter": false,
   "adx_threshold": 22,
   "pairs": {
     "EURUSD": {
       "enabled": true,
       "label": "EURUSD",
       "use_preferred_timezone": true,
-      "preferred_window_myt": ["15:00", "22:00"],
-      "fallback_window_myt": ["08:00", "12:00"]
+      "preferred_window_myt": [
+        "15:00",
+        "22:00"
+      ],
+      "fallback_window_myt": [
+        "08:00",
+        "12:00"
+      ]
     },
     "GBPUSD": {
       "enabled": true,
       "label": "GBPUSD",
       "use_preferred_timezone": true,
-      "preferred_window_myt": ["15:00", "22:00"],
-      "fallback_window_myt": ["08:00", "12:00"]
+      "preferred_window_myt": [
+        "15:00",
+        "22:00"
+      ],
+      "fallback_window_myt": [
+        "08:00",
+        "12:00"
+      ]
     },
     "USDJPY": {
       "enabled": true,
       "label": "USDJPY",
       "use_preferred_timezone": true,
-      "preferred_window_myt": ["08:00", "15:00"],
-      "fallback_window_myt": ["08:00", "12:00"]
+      "preferred_window_myt": [
+        "08:00",
+        "15:00"
+      ],
+      "fallback_window_myt": [
+        "08:00",
+        "12:00"
+      ]
     }
   }
 }
