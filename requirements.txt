@@ -3,4 +3,5 @@ pandas
 numpy
 pytz
 requests
+websocket-client
 tvdatafeed-enhanced
