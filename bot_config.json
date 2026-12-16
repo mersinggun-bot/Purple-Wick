@@ -7,7 +7,7 @@
   "timeframe": "30m",
   "max_trade_time_myt": "12:00",
   "use_adx_chop_filter": false,
-  "adx_threshold": 22,
+  "adx_threshold": 15,
   "pairs": {
     "EURUSD": {
       "enabled": true,
