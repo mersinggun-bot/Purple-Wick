@@ -65,7 +65,7 @@ def get_active_strategy(cfg: dict) -> str:
 
 def send_telegram(message: str):
     if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
-        print("Telegram message:\n", message)
+        print("Telegram message (no credentials set):\n", message)
         return
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": message, "parse_mode": "Markdown"})
@@ -74,16 +74,18 @@ def parse_minutes(hhmm: str) -> int:
     h, m = map(int, hhmm.split(":"))
     return h * 60 + m
 
-def is_pair_allowed_now(pair_cfg: dict, max_cutoff_str: str) -> bool:
+def is_candle_allowed(candle_ts: pd.Timestamp, pair_cfg: dict, max_cutoff_str: str) -> bool:
     if not pair_cfg.get("enabled", False):
         return False
 
-    myt = pytz.timezone("Asia/Kuala_Lumpur")
-    now_myt = datetime.now(myt)
-    if now_myt.weekday() >= 5:
+    if candle_ts.tzinfo is None:
+        candle_ts = candle_ts.tz_localize("UTC")
+    myt_ts = candle_ts.tz_convert("Asia/Kuala_Lumpur")
+
+    if myt_ts.weekday() >= 5:
         return False
 
-    now_mins = now_myt.hour * 60 + now_myt.minute
+    now_mins = myt_ts.hour * 60 + myt_ts.minute
     hard_cutoff_mins = parse_minutes(max_cutoff_str)
     if now_mins > hard_cutoff_mins:
         return False
@@ -111,9 +113,10 @@ def fetch_tv_data(tv: TvDatafeed, symbol: str, exchange: str, interval_str: str,
                     "volume": "Volume"
                 })
                 return df
+            print(f"[{symbol}] tvDatafeed attempt {attempt+1} returned empty DataFrame.")
         except Exception as e:
             print(f"[{symbol}] tvDatafeed attempt {attempt+1} error: {e}")
-            time.sleep(2)
+        time.sleep(2)
     return pd.DataFrame()
 
 def compute_all_indicators(df: pd.DataFrame) -> pd.DataFrame:
@@ -239,52 +242,66 @@ def manage_open_trades(latest_bars: dict):
 
         if strat == "PURPLE_CLOUD":
             if row["direction"] == "LONG":
-                if row["status"] == "OPEN" and bar["Low"] <= sl:
-                    df.at[idx, "status"] = "LOSS"
-                    df.at[idx, "r_result"] = -1.0
-                    updated = True
-                elif row["status"] == "OPEN" and bar["High"] >= tp:
-                    df.at[idx, "status"] = "TRAILING"
-                    df.at[idx, "sl"] = entry
-                    df.at[idx, "r_result"] = 0.5
-                    send_telegram(
-                        f"🎯 *1st TP HIT (+0.5R) — PURPLE CLOUD*\n"
-                        f"*Pair:* `{label}` LONG\n"
-                        f"Close 50% & move SL to Breakeven (`{entry}`). Trailing until next entry (no exit alarm)."
-                    )
-                    updated = True
+                if row["status"] == "OPEN":
+                    if bar["Low"] <= sl:
+                        df.at[idx, "status"] = "LOSS"
+                        df.at[idx, "r_result"] = -1.0
+                        updated = True
+                    elif bar["High"] >= tp:
+                        df.at[idx, "status"] = "TRAILING"
+                        df.at[idx, "sl"] = entry
+                        df.at[idx, "r_result"] = 0.5
+                        send_telegram(
+                            f"🎯 *1st TP HIT (+0.5R) — PURPLE CLOUD*\n"
+                            f"*Pair:* `{label}` LONG\n"
+                            f"Close 50% & move SL to Breakeven (`{entry}`). Trailing until stop or next entry."
+                        )
+                        updated = True
                 elif row["status"] == "TRAILING":
-                    new_sl = round(float(bar["lower_atr_band"]), 5)
-                    if new_sl > sl:
-                        df.at[idx, "sl"] = new_sl
-                        sl = new_sl
-                    runner_r = max(0.0, (sl - entry) / risk) * 0.5
-                    df.at[idx, "r_result"] = round(0.5 + runner_r, 2)
-                    updated = True
+                    if bar["Low"] <= sl:
+                        runner_r = max(0.0, (sl - entry) / risk) * 0.5
+                        df.at[idx, "status"] = "TRAIL_STOPPED"
+                        df.at[idx, "r_result"] = round(0.5 + runner_r, 2)
+                        updated = True
+                    else:
+                        new_sl = round(float(bar["lower_atr_band"]), 5)
+                        if new_sl > sl:
+                            df.at[idx, "sl"] = new_sl
+                            sl = new_sl
+                        runner_r = max(0.0, (sl - entry) / risk) * 0.5
+                        df.at[idx, "r_result"] = round(0.5 + runner_r, 2)
+                        updated = True
 
             else:
-                if row["status"] == "OPEN" and bar["High"] >= sl:
-                    df.at[idx, "status"] = "LOSS"
-                    df.at[idx, "r_result"] = -1.0
-                    updated = True
-                elif row["status"] == "OPEN" and bar["Low"] <= tp:
-                    df.at[idx, "status"] = "TRAILING"
-                    df.at[idx, "sl"] = entry
-                    df.at[idx, "r_result"] = 0.5
-                    send_telegram(
-                        f"🎯 *1st TP HIT (+0.5R) — PURPLE CLOUD*\n"
-                        f"*Pair:* `{label}` SHORT\n"
-                        f"Close 50% & move SL to Breakeven (`{entry}`). Trailing until next entry (no exit alarm)."
-                    )
-                    updated = True
+                if row["status"] == "OPEN":
+                    if bar["High"] >= sl:
+                        df.at[idx, "status"] = "LOSS"
+                        df.at[idx, "r_result"] = -1.0
+                        updated = True
+                    elif bar["Low"] <= tp:
+                        df.at[idx, "status"] = "TRAILING"
+                        df.at[idx, "sl"] = entry
+                        df.at[idx, "r_result"] = 0.5
+                        send_telegram(
+                            f"🎯 *1st TP HIT (+0.5R) — PURPLE CLOUD*\n"
+                            f"*Pair:* `{label}` SHORT\n"
+                            f"Close 50% & move SL to Breakeven (`{entry}`). Trailing until stop or next entry."
+                        )
+                        updated = True
                 elif row["status"] == "TRAILING":
-                    new_sl = round(float(bar["upper_atr_band"]), 5)
-                    if new_sl < sl:
-                        df.at[idx, "sl"] = new_sl
-                        sl = new_sl
-                    runner_r = max(0.0, (entry - sl) / risk) * 0.5
-                    df.at[idx, "r_result"] = round(0.5 + runner_r, 2)
-                    updated = True
+                    if bar["High"] >= sl:
+                        runner_r = max(0.0, (entry - sl) / risk) * 0.5
+                        df.at[idx, "status"] = "TRAIL_STOPPED"
+                        df.at[idx, "r_result"] = round(0.5 + runner_r, 2)
+                        updated = True
+                    else:
+                        new_sl = round(float(bar["upper_atr_band"]), 5)
+                        if new_sl < sl:
+                            df.at[idx, "sl"] = new_sl
+                            sl = new_sl
+                        runner_r = max(0.0, (entry - sl) / risk) * 0.5
+                        df.at[idx, "r_result"] = round(0.5 + runner_r, 2)
+                        updated = True
 
         elif strat == "WICK_BREAKOUT":
             if row["direction"] == "LONG":
@@ -317,6 +334,7 @@ def run():
     cfg = load_json(CONFIG_FILE, {})
     state = load_json(STATE_FILE, {})
     active_strategy = get_active_strategy(cfg)
+    print(f"Active Strategy: {active_strategy}")
 
     if active_strategy == "NONE":
         print("No strategy selected in bot_config.json.")
@@ -324,7 +342,7 @@ def run():
 
     exchange = cfg.get("tv_exchange", "OANDA")
     timeframe = cfg.get("timeframe", "30m")
-    max_cutoff = cfg.get("max_trade_time_myt", "12:00")
+    max_cutoff = cfg.get("max_trade_time_myt", "22:00")
     use_adx = cfg.get("use_adx_chop_filter", True)
     adx_min = cfg.get("adx_threshold", 22)
 
@@ -333,10 +351,12 @@ def run():
 
     for sym, pair_cfg in cfg.get("pairs", {}).items():
         if not pair_cfg.get("enabled", False):
+            print(f"[{sym}] Skipped: disabled in config.")
             continue
 
         df = fetch_tv_data(tv, sym, exchange, timeframe, n_bars=350)
         if df.empty or len(df) < 210:
+            print(f"[{sym}] Skipped: insufficient data returned ({len(df)} bars).")
             continue
 
         df = compute_all_indicators(df)
@@ -344,10 +364,16 @@ def run():
         candle_ts = str(last_closed.name)
         latest_bars[sym] = last_closed
 
-        if state.get(sym) == candle_ts or not is_pair_allowed_now(pair_cfg, max_cutoff):
+        if state.get(sym) == candle_ts:
+            print(f"[{sym}] Already processed candle {candle_ts}.")
+            continue
+
+        if not is_candle_allowed(last_closed.name, pair_cfg, max_cutoff):
+            print(f"[{sym}] Skipped: candle {candle_ts} outside allowed MYT session/cutoff ({max_cutoff}).")
             continue
 
         if use_adx and float(last_closed["adx14"]) < adx_min:
+            print(f"[{sym}] Skipped: ADX {last_closed['adx14']:.1f} < {adx_min}.")
             continue
 
         entry = round(float(last_closed["Close"]), 5)
@@ -361,14 +387,15 @@ def run():
         extra_note = ""
 
         if active_strategy == "PURPLE_CLOUD":
+            print(f"[{sym}] Check PC | Close={entry} | EMA200={ema200:.5f} | pc_long={last_closed['pc_long']} | pc_short={last_closed['pc_short']}")
             if last_closed["pc_long"] and entry > ema200:
                 signal_dir = "LONG"
                 tp_price = round(entry + risk_dist, 5)
-                extra_note = "Alarm 1: Entry/SL/1st TP | Trail until next entry"
+                extra_note = "Alarm 1: Entry/SL/1st TP | Trail until stop or next entry"
             elif last_closed["pc_short"] and entry < ema200:
                 signal_dir = "SHORT"
                 tp_price = round(entry - risk_dist, 5)
-                extra_note = "Alarm 1: Entry/SL/1st TP | Trail until next entry"
+                extra_note = "Alarm 1: Entry/SL/1st TP | Trail until stop or next entry"
 
         elif active_strategy == "WICK_BREAKOUT":
             box = df.iloc[-2 - BOX_LOOKBACK : -2]
@@ -415,6 +442,7 @@ def run():
             df_out = pd.concat([pd.read_csv(LOG_FILE), new_row], ignore_index=True) if os.path.exists(LOG_FILE) else new_row
             df_out.to_csv(LOG_FILE, index=False)
             state[sym] = candle_ts
+            print(f"[{sym}] SIGNAL TRIGGERED: {signal_dir} @ {entry}")
 
     manage_open_trades(latest_bars)
     save_json(STATE_FILE, state)
