@@ -5,7 +5,7 @@
   },
   "tv_exchange": "OANDA",
   "timeframe": "30m",
-  "max_trade_time_myt": "12:00",
+  "max_trade_time_myt": "22:00",
   "use_adx_chop_filter": false,
   "adx_threshold": 15,
   "pairs": {
