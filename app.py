@@ -45,7 +45,7 @@ def load_config_from_github_or_local() -> tuple[dict, str]:
         "strategies": {"use_purple_cloud": True, "use_wick_breakout": False},
         "tv_exchange": "OANDA",
         "timeframe": "30m",
-        "max_trade_time_myt": "12:00",
+        "max_trade_time_myt": "22:00",
         "use_adx_chop_filter": True,
         "adx_threshold": 22,
         "pairs": {
@@ -123,7 +123,7 @@ st.subheader("2. TradingView Feed, Schedule & Chop Filter (MYT)")
 exchanges = ["OANDA", "FX_IDC", "PEPPERSTONE", "ICMARKETS", "FOREXCOM"]
 curr_ex = cfg.get("tv_exchange", "OANDA")
 tv_exchange = st.selectbox("TradingView Broker Feed", exchanges, index=exchanges.index(curr_ex) if curr_ex in exchanges else 0)
-max_time = st.text_input("Maximum New Trade Time (MYT, 24h format)", value=cfg.get("max_trade_time_myt", "12:00"))
+max_time = st.text_input("Maximum New Trade Time (MYT, 24h format)", value=cfg.get("max_trade_time_myt", "22:00"))
 use_adx = st.checkbox("Enable ADX Anti-Chop Filter", value=cfg.get("use_adx_chop_filter", True))
 adx_val = st.slider("Minimum ADX(14) Strength", 15, 35, int(cfg.get("adx_threshold", 22)))
 
@@ -258,29 +258,43 @@ def generate_scorecard(active_strat: str, exchange: str, pairs_json: str, max_cu
             if active_trade:
                 if active_strat == "PURPLE_CLOUD":
                     if active_trade["dir"] == "LONG":
-                        if active_trade["status"] == "OPEN" and row["Low"] <= active_trade["sl"]:
-                            active_trade["r"] = -1.0
-                            all_trades.append(active_trade)
-                            active_trade = None
-                        elif active_trade["status"] == "OPEN" and row["High"] >= active_trade["tp"]:
-                            active_trade["status"] = "TRAILING"
-                            active_trade["sl"] = active_trade["entry"]
+                        if active_trade["status"] == "OPEN":
+                            if row["Low"] <= active_trade["sl"]:
+                                active_trade["r"] = -1.0
+                                all_trades.append(active_trade)
+                                active_trade = None
+                            elif row["High"] >= active_trade["tp"]:
+                                active_trade["status"] = "TRAILING"
+                                active_trade["sl"] = active_trade["entry"]
                         elif active_trade["status"] == "TRAILING":
-                            new_sl = float(row["lower_atr_band"])
-                            if new_sl > active_trade["sl"]:
-                                active_trade["sl"] = new_sl
+                            if row["Low"] <= active_trade["sl"]:
+                                runner_pnl = active_trade["sl"] - active_trade["entry"]
+                                active_trade["r"] = round(0.5 + max(0.0, runner_pnl / active_trade["risk"]) * 0.5, 2)
+                                all_trades.append(active_trade)
+                                active_trade = None
+                            else:
+                                new_sl = float(row["lower_atr_band"])
+                                if new_sl > active_trade["sl"]:
+                                    active_trade["sl"] = new_sl
                     else:
-                        if active_trade["status"] == "OPEN" and row["High"] >= active_trade["sl"]:
-                            active_trade["r"] = -1.0
-                            all_trades.append(active_trade)
-                            active_trade = None
-                        elif active_trade["status"] == "OPEN" and row["Low"] <= active_trade["tp"]:
-                            active_trade["status"] = "TRAILING"
-                            active_trade["sl"] = active_trade["entry"]
+                        if active_trade["status"] == "OPEN":
+                            if row["High"] >= active_trade["sl"]:
+                                active_trade["r"] = -1.0
+                                all_trades.append(active_trade)
+                                active_trade = None
+                            elif row["Low"] <= active_trade["tp"]:
+                                active_trade["status"] = "TRAILING"
+                                active_trade["sl"] = active_trade["entry"]
                         elif active_trade["status"] == "TRAILING":
-                            new_sl = float(row["upper_atr_band"])
-                            if new_sl < active_trade["sl"]:
-                                active_trade["sl"] = new_sl
+                            if row["High"] >= active_trade["sl"]:
+                                runner_pnl = active_trade["entry"] - active_trade["sl"]
+                                active_trade["r"] = round(0.5 + max(0.0, runner_pnl / active_trade["risk"]) * 0.5, 2)
+                                all_trades.append(active_trade)
+                                active_trade = None
+                            else:
+                                new_sl = float(row["upper_atr_band"])
+                                if new_sl < active_trade["sl"]:
+                                    active_trade["sl"] = new_sl
                 elif active_strat == "WICK_BREAKOUT":
                     if active_trade["dir"] == "LONG":
                         if row["Low"] <= active_trade["sl"]:
